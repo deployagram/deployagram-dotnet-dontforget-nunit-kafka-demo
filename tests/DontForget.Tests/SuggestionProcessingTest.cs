@@ -5,6 +5,9 @@ using Avro.Generic;
 using Confluent.Kafka;
 using Confluent.SchemaRegistry;
 using Confluent.SchemaRegistry.Serdes;
+using Deployagram.ConfluentKafka;
+using Deployagram.LoggerClient;
+using Deployagram.MockHttp;
 using NUnit.Framework;
 using RichardSzalay.MockHttp;
 
@@ -18,7 +21,8 @@ public sealed class SuggestionProcessingTest
     [Test]
     public async Task MessageIsProcessed()
     {
-        var kafka = TestRun.Kafka;
+        var kafka = TestRun.Run.Kafka;
+        var logger = TestRun.Run.Logger!;
         var emailer = new MockHttpMessageHandler();
         var bodies = new List<string>();
         var emailerCall = emailer.When(HttpMethod.Post, DontForgetEnvironment.EmailerBaseUrl + DontForgetEnvironment.EmailPath)
@@ -29,12 +33,17 @@ public sealed class SuggestionProcessingTest
             })
             .Respond(HttpStatusCode.NoContent);
 
+        // Each record is reported to the Collector before DontForget handles it, and each Emailer call as it is made.
+        var consumerRecorder = new RecordingConsumer(logger, DontForgetEnvironment.CallerName);
+        var emailerRecorder = new MockHttpRecorder(logger, DontForgetEnvironment.CallerName, DontForgetEnvironment.EmailerName, DontForgetEnvironment.EmailerBaseUrl, emailer);
+
         await using var application = await DontForgetApplication.StartAsync(new DontForgetOptions
         {
             KafkaBrokers = kafka.BootstrapServers,
             SchemaRegistryUrl = kafka.SchemaRegistryUrl,
             EmailerBaseUrl = new Uri(DontForgetEnvironment.EmailerBaseUrl),
-            Http = new HttpClient(emailer),
+            Http = new HttpClient(emailerRecorder),
+            BeforeEachMessage = result => consumerRecorder.RecordAsync(result),
         });
 
         await WhenMessageArrivesOnKafka(kafka);
